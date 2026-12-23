@@ -34,7 +34,14 @@ def mirror_url(url):
 
 
 def get_json(url):
-    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "pixi-required-by-manifest",
+    }
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=60) as resp:
         return json.load(resp)
 

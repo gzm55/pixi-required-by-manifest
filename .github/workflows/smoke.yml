@@ -28,6 +28,7 @@ jobs:
 
       - name: Refresh catalog and smoke-test new releases
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MIRROR_GITHUB: ${{ vars.MIRROR_GITHUB }}
         run: |
           pixi run smoke --refresh --limit "${SMOKE_LIMIT:-0}"
