@@ -75,8 +75,9 @@ def ensure_release(rel, n, cache_dir):
                 if len(members) != 1:
                     raise RuntimeError(f"{version}: expected one pixi in archive, got {len(members)}")
                 binary.write_bytes(tf.extractfile(members[0]).read())
+            artifact.unlink(missing_ok=True)
         else:
-            shutil.copy2(artifact, binary)
+            artifact.replace(binary)
         binary.chmod(0o755)
     binary_sha = sha256_file(binary)
     with open(binary, "rb") as f:

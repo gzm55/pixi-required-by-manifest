@@ -59,16 +59,26 @@ def parse_sum_file(text, name):
     return None
 
 
+def is_stale_checksum(asset, target):
+    asset_time = asset.get("updated_at")
+    target_time = target.get("updated_at")
+    if not asset_time or not target_time:
+        return False
+    from datetime import datetime, timedelta
+    parse = lambda value: datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parse(asset_time) < parse(target_time) - timedelta(seconds=60)
+
+
 def archive_sha(assets, archive):
     if not archive:
         return None, None
     by_name = {a["name"]: a for a in assets}
     sha_asset = by_name.get(archive["name"] + ".sha256")
-    if sha_asset:
+    if sha_asset and not is_stale_checksum(sha_asset, archive):
         hexdigest = get_text(sha_asset["browser_download_url"]).split()[0]
         return hexdigest, "asset.sha256"
     sum_asset = by_name.get("sha256.sum")
-    if sum_asset:
+    if sum_asset and not is_stale_checksum(sum_asset, archive):
         hexdigest = parse_sum_file(get_text(sum_asset["browser_download_url"]), archive["name"])
         if hexdigest:
             return hexdigest, "sha256.sum"

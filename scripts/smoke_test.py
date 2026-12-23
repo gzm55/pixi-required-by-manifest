@@ -33,12 +33,12 @@ def parse_version(version):
         return (0, 0, 0)
 
 
-def test_release(rel, n, cache_dir):
+def test_release(rel, n):
     version = rel["version"]
-    binary, _ = ru.ensure_release(rel, n, cache_dir)
     image = f"pixi-smoke:{version}"
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
+        binary, _ = ru.ensure_release(rel, n, tmp / "cache")
         ctx = tmp / "ctx"
         ctx.mkdir()
         shutil.copy2(binary, ctx / "pixi")
@@ -75,6 +75,7 @@ def test_release(rel, n, cache_dir):
             return ok, f"probe rc={probe.returncode}: {out[:300]}"
         finally:
             docker("rmi", "-f", image, check=False, capture=True)
+            docker("builder", "prune", "-f", check=False, capture=True)
 
 
 def main():
@@ -103,24 +104,22 @@ def main():
     print(f"testing {len(candidates)} release(s): {candidates[0]['version']} .. {candidates[-1]['version']}")
     failures = []
     passed = 0
-    with tempfile.TemporaryDirectory() as tmp:
-        cache = Path(tmp) / "cache"
-        for rel in candidates:
-            n = all_versions.index(rel["version"]) + 1
-            ok, detail = test_release(rel, n, cache)
-            if ok:
-                passed += 1
-                print(f"PASS {rel['version']}")
-            else:
-                failures.append(rel["version"])
-                print(f"FAIL {rel['version']}: {detail}")
-                if rel["version"] not in blocked:
-                    entries.append({
-                        "version": rel["version"],
-                        "reason": "smoke test failed",
-                        "detail": detail,
-                    })
-                    blocked.add(rel["version"])
+    for rel in candidates:
+        n = all_versions.index(rel["version"]) + 1
+        ok, detail = test_release(rel, n)
+        if ok:
+            passed += 1
+            print(f"PASS {rel['version']}")
+        else:
+            failures.append(rel["version"])
+            print(f"FAIL {rel['version']}: {detail}")
+            if rel["version"] not in blocked:
+                entries.append({
+                    "version": rel["version"],
+                    "reason": "smoke test failed",
+                    "detail": detail,
+                })
+                blocked.add(rel["version"])
 
     last = candidates[-1]["version"]
     last_pos = all_versions.index(last)
