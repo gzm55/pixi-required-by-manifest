@@ -1,0 +1,15 @@
+# Normalize text to LF
+* text=auto eol=lf
+
+# Python
+*.py text eol=lf diff=python
+
+# Data and docs
+*.json text eol=lf
+*.md text eol=lf
+
+# Pixi lockfile: generated YAML; avoid 3-way merges and diff noise
+pixi.lock merge=binary linguist-language=YAML linguist-generated=true -diff
+
+# Generated release catalog
+data/releases.json linguist-generated=true

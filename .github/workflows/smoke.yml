@@ -1,0 +1,43 @@
+name: Pixi release smoke tests
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pixi-release-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: >-
+      github.ref_name == github.event.repository.default_branch &&
+      !(github.event_name == 'push' && github.actor == 'github-actions[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: prefix-dev/setup-pixi@v0.11.4
+
+      - name: Refresh catalog and smoke-test new releases
+        env:
+          MIRROR_GITHUB: ${{ vars.MIRROR_GITHUB }}
+        run: |
+          pixi run smoke --refresh --limit "${SMOKE_LIMIT:-0}"
+
+      - name: Commit progress updates with [skip ci]
+        run: |
+          if ! git diff --quiet -- data/; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/
+            git commit -m "chore: refresh Pixi releases and smoke test progress [skip ci]"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi

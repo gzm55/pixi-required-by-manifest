@@ -1,0 +1,15 @@
+[workspace]
+authors = ["James Z.M. Gao <gaozm55@gmail.com>"]
+channels = ["conda-forge"]
+name = "pixi-required-by-manifest"
+platforms = ["osx-arm64", "linux-64"]
+version = "0.1.0"
+
+[tasks]
+plan = "./scripts/plan_build.py"
+mirror = "./scripts/mirror_update.py"
+smoke = "./scripts/smoke_test.py"
+
+[dependencies]
+python = ">=3.11"
+docker-squash = ">=1.3"
