@@ -67,7 +67,8 @@ def test_release(rel, n):
             if parse_version(version) >= (0, 0, 7):
                 info = run_pixi("info")
                 out = (info.stdout + info.stderr).strip()
-                ok = info.returncode == 0 and "Project" in info.stdout
+                has_project = "Project" in info.stdout or "Workspace" in info.stdout
+                ok = info.returncode == 0 and has_project and "Manifest file" in info.stdout
                 return ok, f"info rc={info.returncode}: {out[:300]}"
             probe = run_pixi("run", "/pixi", "--help")
             out = (probe.stdout + probe.stderr).strip()
