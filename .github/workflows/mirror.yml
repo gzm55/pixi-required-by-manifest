@@ -64,6 +64,6 @@ jobs:
 
       - name: Push pixi-all-releases image
         if: steps.build.outputs.changed == 'true'
-        env:
-          IMAGE: ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pixi-all-releases
-        run: pixi run mirror --image "$IMAGE" --push-only
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pixi-all-releases"
+          pixi run mirror --image "$IMAGE" --push-only
