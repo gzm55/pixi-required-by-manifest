@@ -1,0 +1,27 @@
+name: Relabel pixi-all-releases image
+
+# One-off job: adds image labels to tags that were pushed before labels existed.
+# Run manually from the Actions tab; it reuses the pushed layers and only writes new tags.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  relabel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: prefix-dev/setup-pixi@v0.11.4
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Add labels to existing tags
+        run: pixi run relabel-image

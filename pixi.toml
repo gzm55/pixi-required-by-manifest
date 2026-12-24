@@ -10,6 +10,9 @@ plan = "./scripts/plan_build.py"
 mirror = "./scripts/mirror_update.py"
 smoke = "./scripts/smoke_test.py"
 dive-layers = "./scripts/print_dive_layers.py"
+manifest-report = "./scripts/manifest_report.py"
+relabel-image = "./scripts/relabel_image.py"
+requires-pixi-spec = "./scripts/requires_pixi.py"
 
 [dependencies]
 python = ">=3.11"

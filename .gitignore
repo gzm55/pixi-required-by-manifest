@@ -17,6 +17,12 @@ build/
 dist/
 out/
 
+# Local analysis output (test matrix cache and scratch reports)
+requires_pixi_matrix*.json
+dive.json
+*.tmp
+*.tmp.err
+
 # OS / editor
 .DS_Store
 .idea/

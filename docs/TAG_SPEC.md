@@ -54,3 +54,15 @@ Every built layer contains a correct `/opt/pixi/index.json` for its state:
 - Layer version ranges are inferred from the `release.json` files in that layer.
 - Layers covering pixi `0.83.0..0.86.x` also include `/etc/ssl/certs/ca-certificates.crt` (default Rust/OpenSSL search path).
 - Source metadata (hashes, URLs, timestamps) stays in `data/releases.json`.
+
+Every layer also stores its state as image labels, so the newest version can be read without starting a container:
+
+```bash
+docker image inspect ghcr.io/<owner>/pixi-all-releases:latest \
+  --format '{{index .Config.Labels "org.opencontainers.image.version"}}'
+```
+
+| Label | Value |
+|---|---|
+| `org.opencontainers.image.version` | Standard OCI label: newest release in the image (same as `index.json` `latest`) |
+| `sh.pixi.mirror.layer-plan` | Release counts per layer, comma-separated (e.g. `128,16,8,1`) |

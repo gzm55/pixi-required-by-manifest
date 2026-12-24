@@ -51,6 +51,19 @@ def pull_latest(image):
 def extract_base(image, catalog):
     if not pull_latest(image):
         return 0, [], None
+    labels = image_labels(f"{image}:latest")
+    latest = labels.get("org.opencontainers.image.version")
+    plan = labels.get("sh.pixi.mirror.layer-plan")
+    if latest and plan:
+        base_blocks = [int(n) for n in plan.split(",")]
+        base_n = sum(base_blocks)
+        versions = [r["version"] for r in catalog]
+        if latest not in versions:
+            raise RuntimeError(f"image label version {latest!r} not found in catalog")
+        if versions.index(latest) + 1 != base_n:
+            raise RuntimeError(f"image label layer plan sums to {base_n}, but {latest} is release {versions.index(latest) + 1}")
+        print(f"base version: {latest} (N={base_n}, layers={base_blocks}) [labels]", flush=True)
+        return base_n, base_blocks, latest
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         cid = docker("create", "--platform", "linux/amd64", f"{image}:latest", "/bin/true", capture=True).stdout.strip()
@@ -68,8 +81,13 @@ def extract_base(image, catalog):
     base_blocks = idx.get("layer_plan") or pb.canonical_blocks(base_n)
     if sum(base_blocks) != base_n:
         raise RuntimeError(f"index.json layer_plan sum {sum(base_blocks)} != base {base_n}")
-    print(f"base version: {latest} (N={base_n}, layers={base_blocks})", flush=True)
+    print(f"base version: {latest} (N={base_n}, layers={base_blocks}) [index.json]", flush=True)
     return base_n, list(base_blocks), latest
+
+
+def image_labels(ref):
+    out = docker("image", "inspect", ref, "--format", "{{json .Config.Labels}}", capture=True).stdout
+    return json.loads(out) or {}
 
 
 def simulate_final_blocks(base_n, base_blocks, target_m):
@@ -185,7 +203,13 @@ def apply_ops(ops, base_image, catalog, work_root, cache_dir):
             ctx.mkdir(parents=True, exist_ok=True)
             prepare_layer(op, catalog, ctx, cache_dir)
             base = current or "scratch"
-            (ctx / "Dockerfile").write_text(f"FROM {base}\nCOPY root/ /\n")
+            plan = ",".join(str(n) for n in op["blocks"])
+            (ctx / "Dockerfile").write_text(
+                f"FROM {base}\n"
+                f'LABEL org.opencontainers.image.version="{op["latest"]}" \\\n'
+                f'      sh.pixi.mirror.layer-plan="{plan}"\n'
+                "COPY root/ /\n"
+            )
             tag = f"mirror-work:{counter}"
             rel = op["releases"]
             rel_range = f"{rel[0]}..{rel[-1]}" if rel else "metadata-only"
