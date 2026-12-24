@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Update the Pixi release mirror image using the generated build plan."""
+
+import argparse
+import json
+import shutil
+import tempfile
+from pathlib import Path
+
+import plan_build as pb
+from release_utils import docker, ensure_release, run
+
+ROOT = Path(__file__).resolve().parent.parent
+CATALOG = ROOT / "data" / "releases.json"
+# pixi 0.83.0..0.86.x initialize reqwest with system CA roots and fail in a bare
+# scratch image unless /etc/ssl/certs/ca-certificates.crt is present. Include
+# data/ca-certificates.crt in any layer covering those versions, at the default
+# Rust/OpenSSL search path (no env override required).
+CA_BUNDLE = ROOT / "data" / "ca-certificates.crt"
+
+
+def load_catalog(apply_progress=True):
+    data = json.loads(CATALOG.read_text())
+    blacklist = pb.load_blacklist_entries()
+    blocked = {entry["version"] for entry in blacklist}
+    releases = [r for r in data["releases"] if r["version"] not in blocked]
+    if apply_progress:
+        if pb.SMOKE_STATE.exists():
+            progress = json.loads(pb.SMOKE_STATE.read_text())
+            latest_passed = progress.get("latest_passed")
+            if latest_passed:
+                versions = [r["version"] for r in releases]
+                if latest_passed in versions:
+                    releases = releases[:versions.index(latest_passed) + 1]
+    return releases
+
+
+
+def pull_latest(image):
+    p = docker("pull", f"{image}:latest", check=False, capture=True)
+    if p.returncode != 0:
+        print(f"latest image not available ({image}:latest); starting from cold base")
+        return False
+    return True
+
+
+def extract_base(image, catalog):
+    if not pull_latest(image):
+        return 0, [], None
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        cid = docker("create", "--platform", "linux/amd64", f"{image}:latest", "/bin/true", capture=True).stdout.strip()
+        try:
+            index_file = tmp / "index.json"
+            docker("cp", f"{cid}:/opt/pixi/index.json", str(index_file), capture=True)
+        finally:
+            docker("rm", "-f", cid, check=False, capture=True)
+        idx = json.loads(index_file.read_text())
+    latest = idx.get("latest")
+    versions = [r["version"] for r in catalog]
+    if latest not in versions:
+        raise RuntimeError(f"latest image version {latest!r} not found in catalog")
+    base_n = versions.index(latest) + 1
+    base_blocks = idx.get("layer_plan") or pb.canonical_blocks(base_n)
+    if sum(base_blocks) != base_n:
+        raise RuntimeError(f"index.json layer_plan sum {sum(base_blocks)} != base {base_n}")
+    print(f"base version: {latest} (N={base_n}, layers={base_blocks})")
+    return base_n, list(base_blocks), latest
+
+
+def simulate_final_blocks(base_n, base_blocks, target_m):
+    kept = pb.select_kept_carries(base_n, target_m)
+    blocks = list(base_blocks)
+    chunk_open = False
+    for n in range(base_n + 1, target_m + 1):
+        if n in kept:
+            blocks.append(1)
+            m = 1 << pb.ctz(n)
+            total = 0
+            while total < m:
+                total += blocks.pop()
+            if total != m:
+                raise RuntimeError(f"cannot squash exactly M={m} at N={n}")
+            blocks.append(m)
+            chunk_open = False
+        elif chunk_open and blocks and blocks[-1] < pb.MAX_BATCH_SINGLES:
+            blocks[-1] += 1
+        else:
+            blocks.append(1)
+            chunk_open = True
+    return blocks
+
+
+def build_ops(base_n, base_blocks, target_m, catalog):
+    if target_m <= base_n:
+        return [], list(base_blocks)
+
+    final_blocks = simulate_final_blocks(base_n, base_blocks, target_m)
+    prefix = 0
+    while (
+        prefix < len(base_blocks)
+        and prefix < len(final_blocks)
+        and base_blocks[prefix] == final_blocks[prefix]
+    ):
+        prefix += 1
+
+    ops = []
+    position = sum(final_blocks[:prefix])
+
+    def add_layer(start, end, block_end, latest=None):
+        releases = list(range(start, end + 1))
+        if latest is None:
+            latest = catalog[end - 1]["version"]
+        ops.append({
+            "type": "layer",
+            "releases": releases,
+            "blocks": final_blocks[:block_end],
+            "latest": latest,
+        })
+
+    if prefix < len(final_blocks):
+        first_end = position + final_blocks[prefix]
+        if base_n > position:
+            base_tail_layers = len(base_blocks) - prefix
+            if first_end > base_n:
+                add_layer(base_n + 1, first_end, prefix + 1)
+            else:
+                add_layer(1, 0, prefix + 1, catalog[first_end - 1]["version"])
+            ops.append({
+                "type": "squash",
+                "n": first_end,
+                "m": final_blocks[prefix],
+                "top_layers": base_tail_layers + 1,
+                "blocks": final_blocks[:prefix + 1],
+            })
+            start_block = prefix + 1
+        else:
+            add_layer(position + 1, first_end, prefix + 1)
+            start_block = prefix + 1
+        position = first_end
+        for i in range(start_block, len(final_blocks)):
+            end = position + final_blocks[i]
+            add_layer(position + 1, end, i + 1)
+            position = end
+    return ops, final_blocks
+def needs_ca(version):
+    parts = tuple(int(x) for x in version.split("."))
+    return (0, 83, 0) <= parts < (0, 87, 0)
+
+
+def prepare_layer(op, catalog, ctx_root, cache_dir):
+    root = ctx_root / "root"
+    (root / "opt" / "pixi").mkdir(parents=True, exist_ok=True)
+    for n in op["releases"]:
+        rel = catalog[n - 1]
+        binary, meta = ensure_release(rel, n, cache_dir)
+        vdir = root / "opt" / "pixi" / rel["version"]
+        (vdir / "bin").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(binary, vdir / "bin" / "pixi")
+        (vdir / "bin" / "pixi").chmod(0o755)
+        (vdir / "release.json").write_text(json.dumps(meta, indent=2) + "\n")
+    end = sum(op["blocks"])
+    start = end - op["blocks"][-1] + 1
+    if any(needs_ca(r["version"]) for r in catalog[start - 1:end]):
+        cert = root / "etc" / "ssl" / "certs" / "ca-certificates.crt"
+        cert.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(CA_BUNDLE, cert)
+    (root / "opt" / "pixi" / "index.json").write_text(
+        json.dumps({"latest": op["latest"], "layer_plan": op["blocks"]}, indent=2) + "\n"
+    )
+    return root
+
+
+def apply_ops(ops, base_image, catalog, work_root, cache_dir):
+    current = base_image
+    counter = 0
+    for op in ops:
+        counter += 1
+        if op["type"] == "layer":
+            ctx = work_root / f"layer-{counter}"
+            ctx.mkdir(parents=True, exist_ok=True)
+            prepare_layer(op, catalog, ctx, cache_dir)
+            base = current or "scratch"
+            (ctx / "Dockerfile").write_text(f"FROM {base}\nCOPY root/ /\n")
+            tag = f"mirror-work:{counter}"
+            print(f"[layer {counter}] N={op['releases'][-1]} latest={op['latest']} "
+                  f"releases={op['releases'][0]}..{op['releases'][-1]} layers={op['blocks']}")
+            docker("build", "--platform", "linux/amd64", "-q", "-t", tag, str(ctx))
+            current = tag
+        elif op["type"] == "squash":
+            counter += 1
+            tag = f"mirror-work:{counter}"
+            print(f"[squash] N={op['n']} M={op['m']} top_layers={op['top_layers']} "
+                  f"layers={op['blocks']}")
+            run(["docker-squash", "-f", str(op["top_layers"]), "-t", tag, current])
+            current = tag
+        else:
+            raise RuntimeError(f"unknown op: {op}")
+    return current
+
+
+def push_tags(current, image, version):
+    tags = [f"{image}:v{version}", f"{image}:latest"]
+    for tag in tags:
+        docker("tag", current, tag)
+        docker("push", tag)
+    print("pushed:", ", ".join(tags))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Plan and apply Pixi mirror image update")
+    parser.add_argument("--image", required=True, help="target image repository (without tag)")
+    parser.add_argument("--no-push", action="store_true", help="build only, do not push")
+    parser.add_argument("--dry-run", action="store_true", help="print plan operations only")
+    args = parser.parse_args()
+
+    catalog = load_catalog()
+    target_m = len(catalog)
+    base_n, base_blocks, base_version = extract_base(args.image, catalog)
+    print(f"target latest: {catalog[-1]['version']} (M={target_m})")
+    if target_m <= base_n:
+        print(f"operations: 0 (image latest {base_version} is at or ahead of tested target "
+              f"{catalog[-1]['version']}; idempotent skip)")
+        return
+    ops, final_blocks = build_ops(base_n, base_blocks, target_m, catalog)
+    print(f"generated {len(ops)} operation(s); final layers={final_blocks}")
+    for i, op in enumerate(ops, 1):
+        if op["type"] == "layer":
+            rel = op["releases"]
+            rel_range = f"{rel[0]}..{rel[-1]}" if rel else "metadata-only"
+            print(f"  op {i}: layer releases={rel_range} latest={op['latest']} plan={op['blocks']}")
+        else:
+            print(f"  op {i}: squash N={op['n']} M={op['m']} top_layers={op['top_layers']} plan={op['blocks']}")
+    if args.dry_run:
+        return
+
+    image = args.image
+    base_image = f"{image}:latest" if base_n else None
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        current = apply_ops(ops, base_image, catalog, tmp / "ctx", tmp / "cache")
+    if not args.no_push:
+        push_tags(current, image, catalog[target_m - 1]["version"])
+
+
+if __name__ == "__main__":
+    main()

@@ -60,8 +60,6 @@ def test_release(rel, n):
                 ["docker", "run", "--rm", "--platform", "linux/amd64",
                  "-v", f"{work}:/work", "-v", f"{home}:/root",
                  "-v", f"{CA_BUNDLE}:/etc/ssl/certs/ca-certificates.crt:ro",
-                 "-e", "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
-                 "-e", "SSL_CERT_DIR=/etc/ssl/certs",
                  "-w", "/work", image, *args],
                 text=True, capture_output=True, timeout=120,
             )
@@ -78,7 +76,8 @@ def test_release(rel, n):
                 return ok, f"info rc={info.returncode}: {out[:300]}"
             probe = run_pixi("run", "/pixi", "--help")
             out = (probe.stdout + probe.stderr).strip()
-            ok = "failed to parse" not in out and ("Usage:" in out or "__glibc" in out)
+            # Missing __glibc proves manifest parsing succeeded before resolve.
+            ok = "__glibc" in out and "failed to parse" not in out
             return ok, f"probe rc={probe.returncode}: {out[:300]}"
         finally:
             docker("rmi", "-f", image, check=False, capture=True)
@@ -89,6 +88,7 @@ def main():
     parser = argparse.ArgumentParser(description="Refresh catalog and smoke-test new releases")
     parser.add_argument("--refresh", action="store_true", help="refresh data/releases.json first")
     parser.add_argument("--limit", type=int, default=0, help="max number of untested releases (0 = all)")
+    parser.add_argument("--fail-on-fail", action="store_true", help="exit non-zero if any release fails this run")
     args = parser.parse_args()
 
     if args.refresh:
@@ -142,6 +142,8 @@ def main():
     }, indent=2) + "\n")
     print(f"done: passed={passed}, failed={len(failures)}, "
           f"tested_through={last}, latest_passed={latest_passed}")
+    if args.fail_on_fail and failures:
+        raise SystemExit(f"smoke test failed for: {', '.join(failures)}")
 
 
 if __name__ == "__main__":

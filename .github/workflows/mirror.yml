@@ -1,0 +1,53 @@
+name: Pixi all releases image
+
+on:
+  workflow_run:
+    workflows: ["Pixi release smoke tests"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: pixi-all-releases
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      # workflow_run GITHUB_SHA is the pre-smoke commit; check out the latest
+      # default branch so the committed smoke progress is visible.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: prefix-dev/setup-pixi@v0.11.4
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push pixi-all-releases image
+        env:
+          MIRROR_GITHUB: ${{ vars.MIRROR_GITHUB }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pixi-all-releases"
+          pixi run mirror --image "$IMAGE"
+
+      - name: Analyze image layers with dive
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pixi-all-releases"
+          pixi run dive --ci "$IMAGE:latest"
+          pixi run dive --json dive.json "$IMAGE:latest" < /dev/null
+          pixi run dive-layers dive.json

@@ -31,9 +31,10 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MIRROR_GITHUB: ${{ vars.MIRROR_GITHUB }}
         run: |
-          pixi run smoke --refresh --limit "${SMOKE_LIMIT:-0}"
+          pixi run smoke --refresh --limit "${SMOKE_LIMIT:-0}" --fail-on-fail
 
       - name: Commit progress updates with [skip ci]
+        if: always()
         run: |
           if ! git diff --quiet -- data/; then
             git config user.name "github-actions[bot]"

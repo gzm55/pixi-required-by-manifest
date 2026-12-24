@@ -9,7 +9,9 @@ version = "0.1.0"
 plan = "./scripts/plan_build.py"
 mirror = "./scripts/mirror_update.py"
 smoke = "./scripts/smoke_test.py"
+dive-layers = "./scripts/print_dive_layers.py"
 
 [dependencies]
 python = ">=3.11"
 docker-squash = ">=1.3"
+dive = ">=0.13"
