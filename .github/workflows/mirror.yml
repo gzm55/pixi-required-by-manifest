@@ -40,6 +40,7 @@ jobs:
 
       - name: Build and push pixi-all-releases image
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MIRROR_GITHUB: ${{ vars.MIRROR_GITHUB }}
         run: |
           IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pixi-all-releases"

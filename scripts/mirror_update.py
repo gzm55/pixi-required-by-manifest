@@ -20,6 +20,8 @@ CA_BUNDLE = ROOT / "data" / "ca-certificates.crt"
 
 
 def load_catalog(apply_progress=True):
+    if not CATALOG.exists():
+        CATALOG.write_text(json.dumps(pb.build_catalog(), indent=2) + "\n")
     data = json.loads(CATALOG.read_text())
     blacklist = pb.load_blacklist_entries()
     blocked = {entry["version"] for entry in blacklist}
