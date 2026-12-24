@@ -21,7 +21,9 @@ CA_BUNDLE = ROOT / "data" / "ca-certificates.crt"
 
 def load_catalog(apply_progress=True):
     if not CATALOG.exists():
+        print("release catalog missing, fetching from GitHub...", flush=True)
         CATALOG.write_text(json.dumps(pb.build_catalog(), indent=2) + "\n")
+        print(f"release catalog written: {CATALOG}", flush=True)
     data = json.loads(CATALOG.read_text())
     blacklist = pb.load_blacklist_entries()
     blocked = {entry["version"] for entry in blacklist}
@@ -41,7 +43,7 @@ def load_catalog(apply_progress=True):
 def pull_latest(image):
     p = docker("pull", f"{image}:latest", check=False, capture=True)
     if p.returncode != 0:
-        print(f"latest image not available ({image}:latest); starting from cold base")
+        print(f"latest image not available ({image}:latest); starting from cold base", flush=True)
         return False
     return True
 
@@ -66,7 +68,7 @@ def extract_base(image, catalog):
     base_blocks = idx.get("layer_plan") or pb.canonical_blocks(base_n)
     if sum(base_blocks) != base_n:
         raise RuntimeError(f"index.json layer_plan sum {sum(base_blocks)} != base {base_n}")
-    print(f"base version: {latest} (N={base_n}, layers={base_blocks})")
+    print(f"base version: {latest} (N={base_n}, layers={base_blocks})", flush=True)
     return base_n, list(base_blocks), latest
 
 
@@ -185,15 +187,17 @@ def apply_ops(ops, base_image, catalog, work_root, cache_dir):
             base = current or "scratch"
             (ctx / "Dockerfile").write_text(f"FROM {base}\nCOPY root/ /\n")
             tag = f"mirror-work:{counter}"
-            print(f"[layer {counter}] N={op['releases'][-1]} latest={op['latest']} "
-                  f"releases={op['releases'][0]}..{op['releases'][-1]} layers={op['blocks']}")
-            docker("build", "--platform", "linux/amd64", "-q", "-t", tag, str(ctx))
+            rel = op["releases"]
+            rel_range = f"{rel[0]}..{rel[-1]}" if rel else "metadata-only"
+            print(f"[layer {counter}/{len(ops)}] latest={op['latest']} "
+                  f"releases={rel_range} layers={op['blocks']}", flush=True)
+            docker("build", "--platform", "linux/amd64", "-t", tag, str(ctx))
             current = tag
         elif op["type"] == "squash":
             counter += 1
             tag = f"mirror-work:{counter}"
-            print(f"[squash] N={op['n']} M={op['m']} top_layers={op['top_layers']} "
-                  f"layers={op['blocks']}")
+            print(f"[squash {counter}/{len(ops)}] N={op['n']} M={op['m']} "
+                  f"top_layers={op['top_layers']} layers={op['blocks']}", flush=True)
             run(["docker-squash", "-f", str(op["top_layers"]), "-t", tag, current])
             current = tag
         else:
@@ -201,38 +205,60 @@ def apply_ops(ops, base_image, catalog, work_root, cache_dir):
     return current
 
 
+LOCAL_TAG = "pixi-all-releases:local"
+
+
+def newest_release():
+    data = json.loads(CATALOG.read_text())
+    blocked = {entry["version"] for entry in pb.load_blacklist_entries()}
+    versions = [r["version"] for r in data["releases"] if r["version"] not in blocked]
+    return versions[-1] if versions else None
+
+
 def push_tags(current, image, version):
-    tags = [f"{image}:v{version}", f"{image}:latest"]
-    for tag in tags:
-        docker("tag", current, tag)
-        docker("push", tag)
-    print("pushed:", ", ".join(tags))
+    docker("tag", current, f"{image}:v{version}")
+    print(f"push {image}:v{version}", flush=True)
+    docker("push", f"{image}:v{version}")
+
+    newest = newest_release()
+    if version != newest:
+        print(f"skip latest: {version} is not the newest release ({newest})", flush=True)
+        return
+    docker("tag", current, f"{image}:latest")
+    print(f"push {image}:latest", flush=True)
+    docker("push", f"{image}:latest")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Plan and apply Pixi mirror image update")
     parser.add_argument("--image", required=True, help="target image repository (without tag)")
-    parser.add_argument("--no-push", action="store_true", help="build only, do not push")
+    parser.add_argument("--build-only", action="store_true",
+                        help="build and tag locally as pixi-all-releases:local, do not push")
+    parser.add_argument("--push-only", action="store_true",
+                        help="skip building and push the existing pixi-all-releases:local")
     parser.add_argument("--dry-run", action="store_true", help="print plan operations only")
     args = parser.parse_args()
 
     catalog = load_catalog()
     target_m = len(catalog)
+    if args.push_only:
+        push_tags(LOCAL_TAG, args.image, catalog[-1]["version"])
+        return
     base_n, base_blocks, base_version = extract_base(args.image, catalog)
-    print(f"target latest: {catalog[-1]['version']} (M={target_m})")
+    print(f"target latest: {catalog[-1]['version']} (M={target_m})", flush=True)
     if target_m <= base_n:
         print(f"operations: 0 (image latest {base_version} is at or ahead of tested target "
-              f"{catalog[-1]['version']}; idempotent skip)")
-        return
+              f"{catalog[-1]['version']}; idempotent skip)", flush=True)
+        raise SystemExit(3)
     ops, final_blocks = build_ops(base_n, base_blocks, target_m, catalog)
-    print(f"generated {len(ops)} operation(s); final layers={final_blocks}")
+    print(f"generated {len(ops)} operation(s); final layers={final_blocks}", flush=True)
     for i, op in enumerate(ops, 1):
         if op["type"] == "layer":
             rel = op["releases"]
             rel_range = f"{rel[0]}..{rel[-1]}" if rel else "metadata-only"
-            print(f"  op {i}: layer releases={rel_range} latest={op['latest']} plan={op['blocks']}")
+            print(f"  op {i}: layer releases={rel_range} latest={op['latest']} plan={op['blocks']}", flush=True)
         else:
-            print(f"  op {i}: squash N={op['n']} M={op['m']} top_layers={op['top_layers']} plan={op['blocks']}")
+            print(f"  op {i}: squash N={op['n']} M={op['m']} top_layers={op['top_layers']} plan={op['blocks']}", flush=True)
     if args.dry_run:
         return
 
@@ -241,8 +267,9 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         current = apply_ops(ops, base_image, catalog, tmp / "ctx", tmp / "cache")
-    if not args.no_push:
-        push_tags(current, image, catalog[target_m - 1]["version"])
+    docker("tag", current, LOCAL_TAG)
+    if not args.build_only:
+        push_tags(LOCAL_TAG, image, catalog[target_m - 1]["version"])
 
 
 if __name__ == "__main__":

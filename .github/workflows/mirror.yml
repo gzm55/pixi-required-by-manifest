@@ -38,17 +38,32 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push pixi-all-releases image
+      - name: Build pixi-all-releases image
+        id: build
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MIRROR_GITHUB: ${{ vars.MIRROR_GITHUB }}
         run: |
           IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pixi-all-releases"
-          pixi run mirror --image "$IMAGE"
+          if pixi run mirror --image "$IMAGE" --build-only; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            rc=$?
+            if [ "$rc" -eq 3 ]; then
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+            else
+              exit "$rc"
+            fi
+          fi
 
       - name: Analyze image layers with dive
+        if: steps.build.outputs.changed == 'true'
         run: |
-          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pixi-all-releases"
-          pixi run dive --ci "$IMAGE:latest"
-          pixi run dive --json dive.json "$IMAGE:latest" < /dev/null
+          pixi run dive --ci pixi-all-releases:local
+          pixi run dive --json dive.json pixi-all-releases:local < /dev/null
           pixi run dive-layers dive.json
+
+      - name: Push pixi-all-releases image
+        if: steps.build.outputs.changed == 'true'
+        env:
+          IMAGE: ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pixi-all-releases
+        run: pixi run mirror --image "$IMAGE" --push-only

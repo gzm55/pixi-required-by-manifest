@@ -16,6 +16,7 @@ def run(cmd, check=True, capture=False):
     if check and p.returncode != 0:
         if capture:
             raise RuntimeError(f"{cmd} failed ({p.returncode}):\n{p.stdout}\n{p.stderr}")
+        print(f"command failed ({p.returncode}): {' '.join(cmd)}", flush=True)
         raise SystemExit(p.returncode)
     return p
 
@@ -35,12 +36,14 @@ def sha256_file(path):
 def fetch(url, dest):
     dest.parent.mkdir(parents=True, exist_ok=True)
     p = subprocess.run(
-        ["curl", "-fLsS", "--retry", "2", "--connect-timeout", "15", "--max-time", "300",
-         "-o", str(dest), url],
+        ["curl", "-fL", "--retry", "5", "--retry-delay", "2", "--retry-all-errors",
+         "--connect-timeout", "20", "--max-time", "900",
+         "--progress-bar", "-o", str(dest), url],
         text=True, capture_output=True,
     )
     if p.returncode != 0:
-        raise RuntimeError(f"download failed: {url}\n{p.stderr.strip()}")
+        reason = p.stderr.strip().replace("\r", "\n").strip().splitlines()
+        raise RuntimeError(f"download failed: {url} ({reason[-1] if reason else 'curl exit ' + str(p.returncode)})")
 
 
 def ensure_release(rel, n, cache_dir):
@@ -58,16 +61,21 @@ def ensure_release(rel, n, cache_dir):
         error = None
         for u in urls:
             try:
+                print(f"download {version}: {u}", flush=True)
                 fetch(u, artifact)
                 break
             except RuntimeError as e:
                 error = e
+                print(f"download {version} failed: {e}", flush=True)
         else:
-            raise RuntimeError(str(error))
+            raise RuntimeError(f"all download sources failed for {version}: {error}")
         if rel.get("sha256"):
+            print(f"verify  {version}: sha256 {rel['sha256'][:12]}... ({rel.get('sha256_source')})", flush=True)
             got = sha256_file(artifact)
             if got != rel["sha256"]:
                 raise RuntimeError(f"sha256 mismatch for {version}: {got} != {rel['sha256']}")
+        else:
+            print(f"verify  {version}: no official sha256, computing local hash", flush=True)
         if rel.get("extract"):
             with tarfile.open(artifact) as tf:
                 members = [m for m in tf.getmembers()
