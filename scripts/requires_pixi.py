@@ -295,6 +295,24 @@ def progress_line(done, total, started):
     return f"  [{done}/{total} {done * 100 // total}%] avg {average:.1f}s/release, ~{eta} left"
 
 
+def refresh_image(image):
+    """Make sure the local copy of the image is current.
+
+    `docker run` reuses a local image without checking the registry, so a stale `latest`
+    would silently be tested against. The registry is checked once here; later runs
+    reuse the local copy.
+    """
+    p = subprocess.run(["docker", "pull", "--platform", "linux/amd64", "-q", image],
+                       text=True, capture_output=True)
+    if p.returncode != 0:
+        sys.exit(f"could not refresh {image}:\n{p.stderr.strip()}")
+    p = subprocess.run(["docker", "image", "inspect", image, "--format",
+                        '{{index .Config.Labels "org.opencontainers.image.version"}}'],
+                       text=True, capture_output=True)
+    version = p.stdout.strip()
+    print(f"image {image} is up to date ({'newest release ' + version if version else 'ready'})", flush=True)
+
+
 def build_matrix(image, project_dir, manifest_path, manifest_text, versions, check_requires_pixi, workers):
     results = {}
     total = len(versions)
@@ -640,6 +658,7 @@ def main():
     if toml_error:
         sys.exit("cannot analyze a manifest that is not valid TOML")
 
+    refresh_image(args.image)
     all_versions = load_versions(args.catalog)
     in_scope = [v for v in all_versions if not args.version_spec or spec_matches(v, args.version_spec)]
     skipped = 0

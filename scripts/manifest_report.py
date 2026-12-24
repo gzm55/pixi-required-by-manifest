@@ -45,6 +45,24 @@ def classify_help(returncode, stdout, stderr):
     return ("ok" if "__glibc" in text else "fail"), "no"
 
 
+def refresh_image(image):
+    """Make sure the local copy of the image is current.
+
+    `docker run` reuses a local image without checking the registry, so a stale `latest`
+    would silently be tested against. The registry is checked once here; later runs
+    reuse the local copy.
+    """
+    p = subprocess.run(["docker", "pull", "--platform", "linux/amd64", "-q", image],
+                       text=True, capture_output=True)
+    if p.returncode != 0:
+        sys.exit(f"could not refresh {image}:\n{p.stderr.strip()}")
+    p = subprocess.run(["docker", "image", "inspect", image, "--format",
+                        '{{index .Config.Labels "org.opencontainers.image.version"}}'],
+                       text=True, capture_output=True)
+    version = p.stdout.strip()
+    print(f"image {image} is up to date ({'newest release ' + version if version else 'ready'})", flush=True)
+
+
 def run_release(image, project_dir, version, args):
     pixi = f"/opt/pixi/{version}/bin/pixi"
     p = subprocess.run(
@@ -73,6 +91,7 @@ def main():
             blocked = {e["version"] for e in json.loads(state.read_text()).get("blacklist", [])}
     versions = sorted((r["version"] for r in releases if r["version"] not in blocked), key=version_key)
 
+    refresh_image(args.image)
     project_dir = str(Path(args.project_dir).resolve())
     print(f"{'version':10} {'result':14} warning")
     missing = []
