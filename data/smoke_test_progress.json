@@ -1,6 +1,6 @@
 {
-  "tested_through": "0.82.1",
-  "latest_passed": "0.82.1",
+  "tested_through": "0.87.0",
+  "latest_passed": "0.87.0",
   "blacklist": [
     {
       "version": "0.0.4",
