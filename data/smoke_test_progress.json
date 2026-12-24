@@ -3,16 +3,6 @@
   "latest_passed": "0.87.0",
   "blacklist": [
     {
-      "version": "0.0.4",
-      "reason": "init failed",
-      "detail": "pixi init with the default path (.) in scratch panics with: called Option::unwrap() on a None value (src/cli/init.rs:52); passing an explicit path works, and this version has no info subcommand"
-    },
-    {
-      "version": "0.0.5",
-      "reason": "init failed",
-      "detail": "pixi init with the default path (.) in scratch panics with: called Option::unwrap() on a None value (src/cli/init.rs:52); passing an explicit path works, and this version has no info subcommand"
-    },
-    {
       "version": "0.15.0",
       "reason": "no prebuilt binary",
       "detail": "GitHub release v0.15.0 has no assets for any platform (assets is empty); release notes say the build failed and to use v0.15.1"

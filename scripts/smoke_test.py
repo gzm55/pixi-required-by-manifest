@@ -14,6 +14,8 @@ import release_utils as ru
 ROOT = Path(__file__).resolve().parent.parent
 CATALOG = ROOT / "data" / "releases.json"
 SMOKE_STATE = ROOT / "data" / "smoke_test_progress.json"
+# pixi 0.83.0..0.86.0 initialize reqwest with system CA roots; bare scratch images
+# have none and panic with "No CA certificates were loaded from the system".
 CA_BUNDLE = ROOT / "data" / "ca-certificates.crt"
 
 
@@ -54,17 +56,10 @@ def test_release(rel, n):
         home.mkdir()
 
         def run_pixi(*args):
-            cert_mounts = []
-            for target in (
-                "/etc/ssl/certs/ca-certificates.crt",
-                "/etc/pki/tls/certs/ca-bundle.crt",
-                "/etc/ssl/cert.pem",
-            ):
-                cert_mounts += ["-v", f"{CA_BUNDLE}:{target}:ro"]
             return subprocess.run(
                 ["docker", "run", "--rm", "--platform", "linux/amd64",
                  "-v", f"{work}:/work", "-v", f"{home}:/root",
-                 *cert_mounts,
+                 "-v", f"{CA_BUNDLE}:/etc/ssl/certs/ca-certificates.crt:ro",
                  "-e", "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
                  "-e", "SSL_CERT_DIR=/etc/ssl/certs",
                  "-w", "/work", image, *args],
@@ -72,7 +67,7 @@ def test_release(rel, n):
             )
 
         try:
-            init = run_pixi("init")
+            init = run_pixi("init", "/work")
             if init.returncode != 0:
                 return False, f"init rc={init.returncode}: {(init.stdout + init.stderr).strip()[:300]}"
             if parse_version(version) >= (0, 0, 7):
