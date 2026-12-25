@@ -40,33 +40,54 @@ def load_catalog(apply_progress=True):
 
 
 
-def pull_latest(image):
-    p = docker("pull", f"{image}:latest", check=False, capture=True)
+def remote_labels(image):
+    """Labels of `image` in the registry, read without downloading any layer."""
+    p = run(["docker", "buildx", "imagetools", "inspect", image, "--format", "{{json .Image}}"],
+            check=False, capture=True)
     if p.returncode != 0:
-        print(f"latest image not available ({image}:latest); starting from cold base", flush=True)
-        return False
-    return True
+        return None
+    try:
+        return (json.loads(p.stdout).get("config") or {}).get("Labels") or {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def base_from_labels(labels, catalog):
+    """Base release count and layer plan taken from the image labels, or None."""
+    latest = labels.get("org.opencontainers.image.version")
+    plan = labels.get("sh.pixi.mirror.layer-plan")
+    if not latest or not plan:
+        return None
+    versions = [v["version"] for v in catalog]
+    if latest not in versions:
+        raise RuntimeError(f"image label version {latest!r} not found in catalog")
+    base_blocks = [int(n) for n in plan.split(",")]
+    base_n = versions.index(latest) + 1
+    if sum(base_blocks) != base_n:
+        raise RuntimeError(f"image label layer plan sums to {sum(base_blocks)}, but {latest} is release {base_n}")
+    print(f"base version: {latest} (N={base_n}, layers={base_blocks}) [remote labels]", flush=True)
+    return base_n, base_blocks, latest
 
 
 def extract_base(image, catalog):
-    if not pull_latest(image):
+    """Read the base from the registry first; the image is only pulled when it is needed.
+
+    An up-to-date mirror exits before any pull, and labels are read without layers.
+    Images from before labels existed still need a local copy to read index.json.
+    """
+    ref = f"{image}:latest"
+    base = base_from_labels(remote_labels(ref) or {}, catalog)
+    if base:
+        return base
+    if docker("pull", "--platform", "linux/amd64", "-q", ref, check=False, capture=True).returncode != 0:
+        print(f"latest image not available ({ref}); starting from cold base", flush=True)
         return 0, [], None
-    labels = image_labels(f"{image}:latest")
-    latest = labels.get("org.opencontainers.image.version")
-    plan = labels.get("sh.pixi.mirror.layer-plan")
-    if latest and plan:
-        base_blocks = [int(n) for n in plan.split(",")]
-        base_n = sum(base_blocks)
-        versions = [r["version"] for r in catalog]
-        if latest not in versions:
-            raise RuntimeError(f"image label version {latest!r} not found in catalog")
-        if versions.index(latest) + 1 != base_n:
-            raise RuntimeError(f"image label layer plan sums to {base_n}, but {latest} is release {versions.index(latest) + 1}")
-        print(f"base version: {latest} (N={base_n}, layers={base_blocks}) [labels]", flush=True)
-        return base_n, base_blocks, latest
+    base = base_from_labels(image_labels(ref) or {}, catalog)
+    if base:
+        return base
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        cid = docker("create", "--platform", "linux/amd64", f"{image}:latest", "/bin/true", capture=True).stdout.strip()
+        cid = docker("create", "--platform", "linux/amd64", ref, "/bin/true", capture=True).stdout.strip()
         try:
             index_file = tmp / "index.json"
             docker("cp", f"{cid}:/opt/pixi/index.json", str(index_file), capture=True)
@@ -74,7 +95,7 @@ def extract_base(image, catalog):
             docker("rm", "-f", cid, check=False, capture=True)
         idx = json.loads(index_file.read_text())
     latest = idx.get("latest")
-    versions = [r["version"] for r in catalog]
+    versions = [v["version"] for v in catalog]
     if latest not in versions:
         raise RuntimeError(f"latest image version {latest!r} not found in catalog")
     base_n = versions.index(latest) + 1
@@ -288,6 +309,9 @@ def main():
 
     image = args.image
     base_image = f"{image}:latest" if base_n else None
+    if base_image:
+        # the base is only downloaded now that a build is known to be needed
+        docker("pull", "--platform", "linux/amd64", "-q", base_image)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         current = apply_ops(ops, base_image, catalog, tmp / "ctx", tmp / "cache")
